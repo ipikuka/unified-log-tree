@@ -26,8 +26,8 @@ function isSet(value: unknown): value is Set<unknown> {
 function enumerableKeys(value: object): PropertyKey[] {
   return [
     ...Object.keys(value),
-    ...Object.getOwnPropertySymbols(value).filter((key) =>
-      Object.prototype.propertyIsEnumerable.call(value, key),
+    ...Object.getOwnPropertySymbols(value).filter(
+      (key) => Object.getOwnPropertyDescriptor(value, key)?.enumerable === true,
     ),
   ];
 }
@@ -247,7 +247,7 @@ export function updateRef(ref: object, output: RecordValue): void {
   for (const key of enumerableKeys(ref)) delete ref[key];
 
   // Object.assign normally invokes the inherited __proto__ setter.
-  if (Object.prototype.hasOwnProperty.call(copy, "__proto__")) {
+  if (Object.hasOwn(copy, "__proto__")) {
     put(ref, "__proto__", undefined);
   }
   Object.assign(ref, copy);
