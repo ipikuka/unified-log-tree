@@ -94,13 +94,32 @@ import { unified } from "unified";
 import remarkParse from "remark-parse";
 import logTree from "unified-log-tree";
 
-const file = await unified()
+const processor = unified()
   .use(remarkParse)
-  .use(logTree()) // ← factory call
-  .process(await read("example.md"));
+  .use(logTree()); // ← factory call
+
+const file = await read("example.md");
+await processor.run(processor.parse(file), file);
 ```
 
-Running this will print the full mdast to the console.
+Running this will print the full `mdast` to the console. Let's give the same eample with whole process.
+
+```js
+import { read } from "to-vfile";
+import { unified } from "unified";
+import remarkParse from "remark-parse";
+import remarkStringify from "remark-stringify";
+import logTree from "unified-log-tree";
+
+const processor = unified()
+  .use(remarkParse)
+  .use(logTree()) // ← factory call
+  .use(remarkStringify);
+
+const file = await read("example.md");
+
+await processor.process(file);
+```
 
 ### With filtering
 
@@ -132,6 +151,7 @@ Console output:
 ### In a full pipeline (remark → rehype)
 
 ```js
+import { unified } from "unified";
 import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
 import rehypeStringify from "rehype-stringify";
@@ -150,7 +170,7 @@ This logs both the mdast and hast trees.
 
 ## Options
 
-All options are optional.
+All options are optional. Explicit `undefined` values override the defaults: for example, `enabled: undefined` disables logging, `depth: undefined` is forwarded to `console.dir`, and `excludeKeys: undefined` means no exclusions. Only `preserveSubtree: false` disables subtree preservation.
 
 ```ts
 type LogTreeOptions = {
@@ -180,7 +200,7 @@ test: ["heading", "paragraph"]
 test: (node) => node.type === "link"
 ```
 
-If `test` is `undefined` or `null`, the full tree is logged.
+If `test` is `undefined` or `null`, the full tree is logged (subject to `excludeKeys`). The predicate receives the node only; `index` and `parent` are not supplied. Predicates should not mutate the node.
 
 ### `preserveSubtree`
 
@@ -203,7 +223,7 @@ Example:
 
 ```js
 .use(logTree({
-  test: { type: "CallExpression" }
+  test: { type: "CallExpression" },
   preserveSubtree: true
 }))
 ```
@@ -213,7 +233,7 @@ Example:
 Type: `string[]`  
 Default: `[]` *empty array*
 
-An array of property names to be recursively removed from the AST nodes before logging. This is useful for reducing noise by hiding metadata like `position`, `loc`, or `range`. Use this to filter out unwanted node data during logging.
+An array of property names to be recursively excluded before matching and logging. Excluded properties are not traversed, even when `preserveSubtree` is enabled. This is useful for reducing noise by hiding metadata like `position`, `loc`, or `range`. Use this to filter out unwanted node data during logging.
 
 ```js
 .use(logTree({ excludeKeys: ["position"] }))
@@ -239,6 +259,8 @@ Default: `2`
 
 Controls JSON indentation size before printing.
 
+This option is retained for compatibility; it currently has no effect on the `console.dir` output.
+
 ### `label`
 
 Type: `string`  
@@ -258,17 +280,27 @@ Default: `undefined`
 **An optional object reference that will be mutated to contain the resulting tree.** This is particularly useful in testing environments (like Vitest or Jest) where you need to perform assertions on the AST without relying on `console.log` captures.
 
 > [!IMPORTANT]
-> Because JavaScript uses call-by-sharing for objects, the plugin uses `Object.assign()` to update the reference you provide. This allows the tree data to "leak" back out to your test scope.
+> The plugin clears the own enumerable properties of the mutable reference and uses `Object.assign()` to update it without replacing its identity. Reusing the same reference yields a fresh snapshot. The reference and console snapshot are independent, except for function values.
 
 ```js
 const treeRef = {};
 
 const processor = unified()
   .use(remarkParse)
-  .use(logTree, { 
-    ref: treeRef,
-    excludeKeys: ["position"] 
-  })
+  .use(logTree({ ref: treeRef, excludeKeys: ["position"] }));
+
+await processor.run(processor.parse("# Hello World"));
+
+// treeRef now contains the processed MDAST
+console.log(treeRef.type); // "root"
+```
+
+```js
+const treeRef = {};
+
+const processor = unified()
+  .use(remarkParse)
+  .use(logTree({ ref: treeRef, excludeKeys: ["position"] }));
   .use(remarkStringify);
 
 await processor.process("# Hello World");
@@ -299,16 +331,22 @@ When `test` is provided:
 - Non-matching branches are removed.
 - The original AST is never mutated.
 
-The plugin internally clones the tree before pruning.
+The root is always preserved. Empty child arrays remain arrays. Traversal follows enumerable properties, nested objects, arrays, and Map and Set entries, including embedded ASTs such as MDX `data.estree`. Non-node array entries (including holes, `null` and `undefined`) are retained but do not count as matches.
+
+Node detection is structural: an object with a string `type` is a node candidate. There is no AST-specific allowlist. As a result, metadata with a string `type` (such as HAST `properties.type`) can also be treated as a node candidate during filtering. A fully preserved subtree retains such metadata unless excluded.
+
+Map entries are treated as key/value pairs: if either side reaches a match, the other side is retained as context. Set members follow the same filtering rules as array elements.
 
 ## Syntax Tree
 
 This plugin does **not** transform or mutate the syntax tree. It:
 
-- Clones the tree (when filtering)
-- Optionally prunes branches
-- Logs the result
+- Builds an independent snapshot, without JSON serialization
+- Optionally prunes branches and excludes properties
+- Logs the result and optionally copies it into `ref`
 - Leaves the original AST untouched
+
+The snapshot preserves primitive values (including BigInt, Symbol, undefined, NaN and Infinity), sparse arrays, Date, RegExp (including `lastIndex`), Map and Set. Circular and shared references are preserved within the same filtering context; a shared object can have separate copies in filtered and fully preserved subtrees. Custom class instances are copied into plain objects using their own enumerable properties, not their prototypes or private state. Functions are retained by reference and are not invoked by the logger.
 
 ## Types
 
@@ -316,11 +354,11 @@ This package is fully typed with TypeScript. The options type is exported as `Lo
 
 ## Compatibility
 
-This plugin works with unified version `6+`, and any unist-compatible syntax trees in a plugin chain of remark, rehype, recma.
+This plugin supports unified version `11` (see the peer dependency) and unist-compatible syntax trees in a plugin chain of remark, rehype or recma.
 
 ## Security
 
-This plugin does not generate HTML, execute user code, or manipulate output content. It only logs syntax trees to the console. There are no XSS or runtime security concerns.
+This plugin does not generate HTML or manipulate output content. It inspects syntax trees and logs snapshots. A user-supplied `test` callback is executed and enumerable getters may be read during traversal. Only enable logging for data you are comfortable exposing to the console.
 
 ## My Plugins
 
